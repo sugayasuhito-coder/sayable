@@ -480,6 +480,10 @@ async function settingsView() {
   };
   $('#backup').onclick = async () => {
     const data = await db.exportAll();
+    if (confirm('API キーと再生設定もバックアップに含めますか?\n(含めると、別の端末で「復元」するだけでキー入力なしで使えます。ファイルは他人に渡さないでください)\n\nOK = 含める / キャンセル = 文データのみ')) {
+      const { usage, lastFolderId, ...rest } = settings;
+      data.settings = rest;
+    }
     imp.download(`sayable-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 1), 'application/json');
   };
   $('#restore').onchange = async e => {
@@ -489,7 +493,12 @@ async function settingsView() {
       const data = JSON.parse(await f.text());
       if (!data.folders || !data.sentences) throw new Error('バックアップ形式が違います');
       await db.importAll(data, { merge: true });
-      toast(`復元しました(フォルダ ${data.folders.length}・文 ${data.sentences.length})`);
+      if (data.settings) {
+        saveSettings(data.settings);
+        renderPlayerControls();
+      }
+      toast(`復元しました(フォルダ ${data.folders.length}・文 ${data.sentences.length}${data.settings ? '・設定とキー' : ''})`);
+      setTimeout(() => route(), 800);
     } catch (err) { toast(err.message, 5000); }
   };
   $('#export-all').onclick = async () => {

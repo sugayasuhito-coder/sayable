@@ -1,2 +1,5 @@
 node_modules/
 .claude/
+復元/
+sayable-backup-*.json
+*.json.bak

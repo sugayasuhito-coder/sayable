@@ -28,9 +28,14 @@ function makeWav(samples, sampleRate) {
 const SILENT_URL = URL.createObjectURL(makeWav(new Float32Array(SR), SR)); // 1秒の無音
 
 function langsForMode(mode) {
-  if (mode === 'ja-en') return ['ja', 'en'];
+  if (mode === 'ja-en' || mode === 'recall') return ['ja', 'en'];
   if (mode === 'en-ja') return ['en', 'ja'];
   return [mode];
+}
+
+/** 1文の中で、2つ目以降の言語の前に入れる間(秒)。思い出しモードは考える時間を取る */
+function gapBefore(mode) {
+  return mode === 'recall' ? settings.recallSec : settings.gapSec;
 }
 
 function decodeAudio(ctx, arrayBuffer) {
@@ -280,7 +285,7 @@ export class Player extends EventTarget {
   async buildTrack(list, single, seq) {
     const mode = settings.mode;
     const sig = JSON.stringify([
-      list.map(s => [s.id, s.en, s.ja]), mode, settings.pauseFactor, settings.minPause, settings.gapSec,
+      list.map(s => [s.id, s.en, s.ja]), mode, settings.pauseFactor, settings.minPause, settings.gapSec, settings.recallSec,
       settings.voiceEn, settings.voiceJa, single,
     ]);
     if (this.track && this.track.signature === sig) return this.track;
@@ -320,7 +325,7 @@ export class Player extends EventTarget {
       const enDur = e.bufs.en ? e.bufs.en.duration : e.bufs.ja.duration;
       e.langs.forEach((lang, k) => {
         const b = e.bufs[lang];
-        if (k > 0) t += settings.gapSec;
+        if (k > 0) t += gapBefore(mode);
         timeline.push({ start: t, end: t + b.duration, itemIndex: e.itemIndex, lang });
         schedule.push({ at: t, buffer: b });
         t += b.duration;
@@ -381,7 +386,7 @@ export class Player extends EventTarget {
           let enDur = 0;
           for (let k = 0; k < langs.length; k++) {
             const lang = langs[k];
-            if (k > 0) { await wait(settings.gapSec); if (session.cancelled) return; }
+            if (k > 0) { await wait(gapBefore(settings.mode)); if (session.cancelled) return; }
             this.curLang = lang;
             this.emit();
             const t0 = performance.now();

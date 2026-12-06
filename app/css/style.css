@@ -177,3 +177,10 @@ main { padding: 12px; max-width: 720px; margin: 0 auto; }
   max-width: 90vw; box-shadow: 0 4px 16px rgba(0,0,0,.3);
 }
 body:not(.has-player) #toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
+
+/* 思い出しモード: 英文を隠し、タップ(または英語の再生)で表示 */
+.s-mask { display: none; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+body.recall-mode li.sentence:not(.revealed) .s-en { display: none; }
+body.recall-mode li.sentence:not(.revealed) .s-mask { display: block; }
+body.recall-mode li.sentence .s-text { cursor: pointer; }
+.p-en.masked { color: var(--muted); }

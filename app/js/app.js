@@ -215,7 +215,8 @@ async function editView(id, params) {
   const isNew = id === 'new';
   let s = isNew ? { id: db.uid(), folderId: params.get('folder'), en: '', ja: '', note: '' } : await db.getSentence(id);
   if (!s) return go('#/');
-  const folder = await db.getFolder(s.folderId);
+  const folders = await db.listFolders();
+  const folder = folders.find(f => f.id === s.folderId);
   setTitle(isNew ? '文を追加' : '文を編集', { back: `#/folder/${s.folderId}` });
   const canGen = hasGeminiKey();
   view.innerHTML = `
@@ -235,6 +236,9 @@ async function editView(id, params) {
     <label>メモ(任意)
       <input name="note" value="${esc(s.note || '')}" placeholder="使いどころ・ニュアンスなど">
     </label>
+    <label>フォルダ(場面)
+      <select name="folderId">${folders.map(f => `<option value="${f.id}" ${f.id === s.folderId ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>
+    </label>
     <div class="actions">
       <button type="submit" class="btn primary">保存</button>
       ${isNew ? '<button type="button" id="save-next" class="btn">保存して続けて追加</button>' : ''}
@@ -249,6 +253,7 @@ async function editView(id, params) {
     ja: form.ja.value.trim(),
     en: form.en.value.trim(),
     note: form.note.value.trim(),
+    folderId: form.folderId.value || s.folderId,
   });
   const save = async () => {
     const v = read();
@@ -257,13 +262,18 @@ async function editView(id, params) {
     await db.putSentence(v);
     return v;
   };
+  const moved = v => {
+    if (v.folderId !== s.folderId) toast(`「${folders.find(f => f.id === v.folderId)?.name || ''}」に移しました`);
+  };
   form.onsubmit = async e => {
     e.preventDefault();
-    if (await save()) go(`#/folder/${s.folderId}`);
+    const v = await save();
+    if (v) { moved(v); go(`#/folder/${s.folderId}`); }
   };
   const sn = $('#save-next');
   if (sn) sn.onclick = async () => {
-    if (await save()) { toast('保存しました'); go(`#/edit/new?folder=${s.folderId}&t=${Date.now()}`); }
+    const v = await save();
+    if (v) { toast(v.folderId !== s.folderId ? `「${folders.find(f => f.id === v.folderId)?.name || ''}」に保存しました` : '保存しました'); go(`#/edit/new?folder=${v.folderId}&t=${Date.now()}`); }
   };
   const del = $('#delete');
   if (del) del.onclick = async () => {

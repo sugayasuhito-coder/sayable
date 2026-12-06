@@ -14,7 +14,8 @@ const backBtn = $('#back-btn');
 const playerEl = $('#player');
 const player = new Player($('#audio'));
 
-const MODE_LABELS = { 'ja-en': '日→英', 'en-ja': '英→日', 'en': '英のみ', 'ja': '日のみ' };
+const MODE_LABELS = { 'ja-en': '日→英', 'en-ja': '英→日', 'en': '英のみ', 'ja': '日のみ', 'recall': '思い出し' };
+const RECALL_SECS = [3, 5, 8];
 const REPEAT_LABELS = { all: '🔁 全体', one: '🔂 1文', none: '→ 1周' };
 const RATES = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.75, 2.0];
 
@@ -35,6 +36,10 @@ function setTitle(text, { back = null } = {}) {
   backBtn.onclick = back ? () => { location.hash = back; } : null;
 }
 function go(hash) { location.hash = hash; }
+/** 思い出しモード中は英文を隠す(body のクラスで切り替え) */
+function applyRecallClass() {
+  document.body.classList.toggle('recall-mode', settings.mode === 'recall');
+}
 function fmtBytes(b) {
   if (b < 1024) return b + ' B';
   if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
@@ -134,6 +139,7 @@ async function folderView(id) {
   sentences.forEach((s, i) => {
     html += `<li class="sentence" data-id="${s.id}" data-index="${i}">
       <div class="s-text">
+        ${s.en ? '<div class="s-mask">？ タップで英文を表示</div>' : ''}
         <div class="s-en">${esc(s.en) || '<span class="muted">(英文なし)</span>'}</div>
         <div class="s-ja">${esc(s.ja)}</div>
         ${s.note ? `<div class="s-note">${esc(s.note)}</div>` : ''}
@@ -182,7 +188,12 @@ async function folderView(id) {
   };
   $('.sentences').onclick = e => {
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn) {
+      // 思い出しモード: 文をタップすると英文を表示/再び隠す
+      const li = e.target.closest('li.sentence');
+      if (li && settings.mode === 'recall' && e.target.closest('.s-text')) li.classList.toggle('revealed');
+      return;
+    }
     const li = e.target.closest('li.sentence');
     const i = Number(li.dataset.index);
     if (btn.dataset.act === 'play') {
@@ -221,6 +232,8 @@ function highlightCurrent(st) {
     const on = st.hasPlaylist && st.item && li.dataset.id === st.item.id;
     li.classList.toggle('playing', !!on);
     if (on && st.playing) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (on && st.lang === 'en') li.classList.add('revealed'); // 英語が流れたら一覧でも表示
+    else if (on && st.lang === 'ja') li.classList.remove('revealed');
   });
 }
 
@@ -449,6 +462,8 @@ async function settingsView() {
     </label>
     <label>ポーズの最短秒数 <input name="minPause" type="number" step="0.5" min="0" max="30" value="${settings.minPause}"></label>
     <label>日本語と英語の間(秒) <input name="gapSec" type="number" step="0.1" min="0" max="10" value="${settings.gapSec}"></label>
+    <label>思い出しの間(秒) <select name="recallSec">${opt(RECALL_SECS, settings.recallSec, s => s + '秒')}</select></label>
+    <p class="muted small">「思い出し」モードでは、日本語のあとこの秒数だけ無音になり、その間に英語を自分で言います。英文は英語が流れるまで「？」で隠れます。</p>
     <label>戻るボタンの秒数(カンマ区切り) <input name="seekSteps" value="${settings.seekSteps.join(',')}"></label>
 
     <h2>音声エンジン <span class="badge">${engineNow === 'google' ? 'Google' : '端末内蔵'}で動作中</span></h2>
@@ -516,6 +531,7 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
     pauseFactor: Math.max(0, Number(val('pauseFactor')) || 0),
     minPause: Math.max(0, Number(val('minPause')) || 0),
     gapSec: Math.max(0, Number(val('gapSec')) || 0),
+    recallSec: Number(val('recallSec')) || DEFAULTS.recallSec,
     seekSteps: val('seekSteps').split(/[,、\s]+/).map(Number).filter(n => n > 0).sort((a, b) => a - b).slice(0, 6),
     engine: val('engine'),
     googleTtsKey: val('googleTtsKey').trim(),
@@ -534,6 +550,7 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
     const c = collect();
     if (!c.seekSteps.length) c.seekSteps = [...DEFAULTS.seekSteps];
     saveSettings(c);
+    applyRecallClass();
     renderPlayerControls();
     player.setRate(settings.rate);
     player.refresh();
@@ -569,6 +586,7 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
       await db.importAll(data, { merge: true });
       if (data.settings) {
         saveSettings(data.settings);
+        applyRecallClass();
         renderPlayerControls();
       }
       toast(`復元しました(フォルダ ${data.folders.length}・文 ${data.sentences.length}${data.settings ? '・設定とキー' : ''})`);
@@ -618,12 +636,13 @@ function renderPlayerControls() {
   $('#p-next').onclick = () => player.next();
   $('#p-close').onclick = () => player.stop();
   $$('.seek', playerEl).forEach(b => { b.onclick = () => player.seekBack(Number(b.dataset.sec)); });
-  $('#p-mode').onchange = e => { saveSettings({ mode: e.target.value }); player.refresh(); };
+  $('#p-mode').onchange = e => { saveSettings({ mode: e.target.value }); applyRecallClass(); player.refresh(); };
   $('#p-repeat').onchange = e => { saveSettings({ repeat: e.target.value }); player.refresh(); };
   $('#p-rate').onchange = e => { saveSettings({ rate: Number(e.target.value) }); player.setRate(settings.rate); };
   $('#p-text').onclick = () => { if (currentFolderId && !location.hash.startsWith('#/folder/')) go(`#/folder/${currentFolderId}`); };
 }
 
+let revealedKey = null;
 function updatePlayer(st) {
   playerEl.hidden = !st.hasPlaylist;
   document.body.classList.toggle('has-player', st.hasPlaylist);
@@ -633,7 +652,13 @@ function updatePlayer(st) {
     en.textContent = st.progress || '準備中…';
     ja.textContent = '';
   } else if (st.item) {
-    en.textContent = st.item.en || '';
+    // 思い出しモード: その文の英語が流れるまで英文を「？」で隠す
+    // (日本語が流れ始めたら再び隠す → リピート時も毎回思い出す)
+    if (st.lang === 'en') revealedKey = st.item.id;
+    else if (st.lang === 'ja') revealedKey = null;
+    const hide = settings.mode === 'recall' && st.item.en && revealedKey !== st.item.id;
+    en.textContent = hide ? '？' : (st.item.en || '');
+    en.classList.toggle('masked', !!hide);
     ja.textContent = st.item.ja || '';
     en.classList.toggle('active', st.lang === 'en');
     ja.classList.toggle('active', st.lang === 'ja');
@@ -656,6 +681,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ================= 起動 =================
+applyRecallClass();
 renderPlayerControls();
 updatePlayer(player.snapshot());
 tts.loadVoices();

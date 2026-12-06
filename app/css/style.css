@@ -177,3 +177,17 @@ main { padding: 12px; max-width: 720px; margin: 0 auto; }
   max-width: 90vw; box-shadow: 0 4px 16px rgba(0,0,0,.3);
 }
 body:not(.has-player) #toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
+
+/* 匿名化チェック */
+.card.anon { border-color: #E6B400; }
+.anon-title { margin: 0 0 4px; font-weight: 600; }
+.anon-field { margin: 10px 0; }
+.anon-hit { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
+.anon-hit input { flex: 1; min-width: 120px; }
+.anon-word { display: inline-block; background: #fff4cc; color: #5c4700; border-radius: 6px; padding: 1px 8px; font-weight: 600; margin-right: 4px; }
+.anon-type { font-size: 11px; color: var(--muted); }
+.anon-arrow { color: var(--muted); }
+.anon-list { list-style: none; padding: 0; margin: 8px 0; }
+.anon-list li { border-top: 1px solid var(--border); }
+.anon-list a { display: block; padding: 8px 0; color: var(--text); }
+.anon-list .s-en { display: block; }

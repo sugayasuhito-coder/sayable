@@ -3,11 +3,12 @@ const KEY = 'echophrase.settings'; // 旧名のまま(変更すると保存済�
 
 export const DEFAULTS = {
   // 再生
-  mode: 'ja-en',          // 'ja-en' | 'en-ja' | 'en' | 'ja'
+  mode: 'ja-en',          // 'ja-en' | 'en-ja' | 'en' | 'ja' | 'recall'
   rate: 1.0,              // 再生速度
   pauseFactor: 1.2,       // ポーズ = 英文の長さ × この倍率
   minPause: 1.0,          // ポーズの最短秒数
   gapSec: 0.6,            // 日本語と英語の間の間隔(秒)
+  recallSec: 5,           // 思い出しモード: 日本語のあと英語を思い出す間(秒)
   seekSteps: [1, 3, 5, 10],
   repeat: 'all',          // 'all' | 'one' | 'none'
   // 音声エンジン
@@ -25,6 +26,8 @@ export const DEFAULTS = {
   // 英文生成
   geminiKey: '',
   geminiModel: 'gemini-3.6-flash',
+  // 匿名化チェック: 送信前に置き換える語 [{ word, replace }](端末内だけに保存)
+  ngWords: [],
   // その他
   lastFolderId: null,
 };
@@ -35,7 +38,7 @@ function load() {
     const saved = raw ? JSON.parse(raw) : {};
     // 提供終了したモデル名が保存されていれば現行の初期値に置き換える
     if (saved.geminiModel === 'gemini-2.5-flash') saved.geminiModel = DEFAULTS.geminiModel;
-    return { ...DEFAULTS, ...saved, usage: { ...(saved.usage || {}) } };
+    return { ...DEFAULTS, ...saved, usage: { ...(saved.usage || {}) }, ngWords: Array.isArray(saved.ngWords) ? saved.ngWords : [] };
   } catch {
     return { ...DEFAULTS };
   }

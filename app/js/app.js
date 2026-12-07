@@ -3,6 +3,7 @@ import { settings, set as saveSettings, usageState, DEFAULTS } from './settings.
 import * as tts from './tts.js';
 import { generateCandidates, hasGeminiKey } from './gemini.js';
 import * as imp from './importer.js';
+import * as anon from './anonymize.js';
 import { Player } from './player.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -13,7 +14,8 @@ const backBtn = $('#back-btn');
 const playerEl = $('#player');
 const player = new Player($('#audio'));
 
-const MODE_LABELS = { 'ja-en': '日→英', 'en-ja': '英→日', 'en': '英のみ', 'ja': '日のみ' };
+const MODE_LABELS = { 'ja-en': '日→英', 'en-ja': '英→日', 'en': '英のみ', 'ja': '日のみ', 'recall': '思い出し' };
+const RECALL_SECS = [3, 5, 8];
 const REPEAT_LABELS = { all: '🔁 全体', one: '🔂 1文', none: '→ 1周' };
 const RATES = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.75, 2.0];
 
@@ -34,6 +36,10 @@ function setTitle(text, { back = null } = {}) {
   backBtn.onclick = back ? () => { location.hash = back; } : null;
 }
 function go(hash) { location.hash = hash; }
+/** 思い出しモード中は英文を隠す(body のクラスで切り替え) */
+function applyRecallClass() {
+  document.body.classList.toggle('recall-mode', settings.mode === 'recall');
+}
 function fmtBytes(b) {
   if (b < 1024) return b + ' B';
   if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
@@ -120,8 +126,10 @@ async function folderView(id) {
     <button data-act="rename">フォルダ名を変更</button>
     ${engine === 'google' ? '<button data-act="pregen">音声をまとめて生成(Wi-Fi推奨)</button>' : ''}
     <button data-act="export">CSV に書き出し</button>
+    <button data-act="anon">匿名化チェック(全文)</button>
     <button data-act="delete" class="danger">フォルダを削除</button>
-  </div>`;
+  </div>
+  <div id="anon-report"></div>`;
 
   if (!sentences.length) {
     html += `<div class="card empty"><p>まだ文がありません。</p>
@@ -131,6 +139,7 @@ async function folderView(id) {
   sentences.forEach((s, i) => {
     html += `<li class="sentence" data-id="${s.id}" data-index="${i}">
       <div class="s-text">
+        ${s.en ? '<div class="s-mask">？ タップで英文を表示</div>' : ''}
         <div class="s-en">${esc(s.en) || '<span class="muted">(英文なし)</span>'}</div>
         <div class="s-ja">${esc(s.ja)}</div>
         ${s.note ? `<div class="s-note">${esc(s.note)}</div>` : ''}
@@ -164,11 +173,27 @@ async function folderView(id) {
       imp.download(`${folder.name}.csv`, imp.toCSV(sentences), 'text/csv');
     } else if (act === 'pregen') {
       await pregenerate(sentences);
+    } else if (act === 'anon') {
+      const rows = anonReport(sentences);
+      const box = $('#anon-report');
+      box.innerHTML = `<div class="card anon">
+        <p class="anon-title">匿名化チェック: ${rows.length ? `${rows.length} 文に要確認の語があります` : '該当する文はありません ✓'}</p>
+        ${rows.length ? `<ul class="anon-list">${rows.map(r => `<li><a href="#/edit/${r.s.id}">
+          <span class="s-en">${esc(r.s.en || r.s.ja)}</span>
+          <span class="anon-words">${r.hits.map(w => `<span class="anon-word">${esc(w)}</span>`).join('')}</span></a></li>`).join('')}</ul>` : ''}
+        <div class="actions"><button type="button" class="btn" id="anon-close">閉じる</button></div>
+      </div>`;
+      $('#anon-close').onclick = () => { box.innerHTML = ''; };
     }
   };
   $('.sentences').onclick = e => {
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn) {
+      // 思い出しモード: 文をタップすると英文を表示/再び隠す
+      const li = e.target.closest('li.sentence');
+      if (li && settings.mode === 'recall' && e.target.closest('.s-text')) li.classList.toggle('revealed');
+      return;
+    }
     const li = e.target.closest('li.sentence');
     const i = Number(li.dataset.index);
     if (btn.dataset.act === 'play') {
@@ -207,7 +232,56 @@ function highlightCurrent(st) {
     const on = st.hasPlaylist && st.item && li.dataset.id === st.item.id;
     li.classList.toggle('playing', !!on);
     if (on && st.playing) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (on && st.lang === 'en') li.classList.add('revealed'); // 英語が流れたら一覧でも表示
+    else if (on && st.lang === 'ja') li.classList.remove('revealed');
   });
+}
+
+// ================= 匿名化チェック =================
+/**
+ * fields: [{ label, el }](input / textarea)。引っかかる語があれば box に確認欄を出す。
+ * 戻り値: 'ok'(問題なし) | 'replaced' | 'asis' | 'cancel'
+ */
+function anonConfirm(box, fields, verb) {
+  const checks = fields.map(f => ({ ...f, ...anon.check(f.el.value) })).filter(f => f.hits.length);
+  if (!checks.length) { box.innerHTML = ''; return Promise.resolve('ok'); }
+  box.innerHTML = `<div class="card anon">
+    <p class="anon-title">⚠ 会社や人が特定されそうな語があります</p>
+    <p class="muted small">置き換える語は編集できます。社名などは設定の「NGワード」に登録すると次回から自動で置き換え案が出ます。</p>
+    ${checks.map((c, ci) => `<div class="anon-field"><div class="small muted">${esc(c.label)}</div>
+      ${c.hits.map((h, hi) => `<div class="anon-hit">
+        <span class="anon-word">${esc(h.word)}</span><span class="anon-type">${esc(anon.TYPE_LABELS[h.type] || '')}</span>
+        <span class="anon-arrow">→</span><input data-c="${ci}" data-h="${hi}" value="${esc(h.replace)}" aria-label="置き換え後">
+      </div>`).join('')}</div>`).join('')}
+    <div class="actions wrap">
+      <button type="button" class="btn primary" data-a="replaced">置き換えて${verb}</button>
+      <button type="button" class="btn" data-a="asis">そのまま${verb}</button>
+      <button type="button" class="btn" data-a="cancel">キャンセル</button>
+    </div>
+  </div>`;
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  return new Promise(resolve => {
+    box.onclick = e => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (!a) return;
+      if (a === 'replaced') {
+        $$('input[data-c]', box).forEach(inp => { checks[inp.dataset.c].hits[inp.dataset.h].replace = inp.value; });
+        for (const c of checks) c.el.value = anon.apply(c.el.value, c.hits);
+      }
+      box.onclick = null;
+      box.innerHTML = '';
+      resolve(a);
+    };
+  });
+}
+
+function anonReport(sentences) {
+  const rows = [];
+  for (const s of sentences) {
+    const hits = ['ja', 'en', 'note'].flatMap(k => anon.check(s[k] || '').hits.map(h => h.word));
+    if (hits.length) rows.push({ s, hits: [...new Set(hits)] });
+  }
+  return rows;
 }
 
 // ================= 文の追加・編集 =================
@@ -228,6 +302,7 @@ async function editView(id, params) {
       <input name="context" placeholder="状況の補足(任意)例: 取引先へのメール">
       <button type="button" id="gen" class="btn accent" ${canGen ? '' : 'disabled'}>✨ 英文を生成</button>
     </div>
+    <div id="anon-gen"></div>
     ${canGen ? '' : '<p class="muted small">英文の自動生成には <a href="#/settings">設定</a> で Gemini API キーの登録が必要です(無料)。</p>'}
     <div id="candidates"></div>
     <label>英語
@@ -239,6 +314,7 @@ async function editView(id, params) {
     <label>フォルダ(場面)
       <select name="folderId">${folders.map(f => `<option value="${f.id}" ${f.id === s.folderId ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>
     </label>
+    <div id="anon-save"></div>
     <div class="actions">
       <button type="submit" class="btn primary">保存</button>
       ${isNew ? '<button type="button" id="save-next" class="btn">保存して続けて追加</button>' : ''}
@@ -256,6 +332,8 @@ async function editView(id, params) {
     folderId: form.folderId.value || s.folderId,
   });
   const save = async () => {
+    const r = await anonConfirm($('#anon-save'), [{ label: '英語', el: form.en }, { label: 'メモ', el: form.note }], '保存');
+    if (r === 'cancel') return null;
     const v = read();
     if (!v.en && !v.ja) { toast('英語か日本語を入力してください'); return null; }
     if (!isNew && (v.en !== s.en || v.ja !== s.ja)) await db.deleteAudioForSentence(s.id);
@@ -288,11 +366,14 @@ async function editView(id, params) {
   genBtn.onclick = async () => {
     const ja = form.ja.value.trim();
     if (!ja) return toast('まず日本語で「言いたかったこと」を入力してください');
+    // Gemini に送る前に匿名化チェック
     genBtn.disabled = true;
+    const r = await anonConfirm($('#anon-gen'), [{ label: '言いたかったこと', el: form.ja }, { label: '状況の補足', el: form.context }], '生成');
+    if (r === 'cancel') { genBtn.disabled = false; return; }
     genBtn.textContent = '生成中…';
     const box = $('#candidates');
     try {
-      const cands = await generateCandidates(ja, form.context.value.trim());
+      const cands = await generateCandidates(form.ja.value.trim(), form.context.value.trim());
       box.innerHTML = `<div class="cands"><p class="muted small">候補をタップすると英語・日本語・メモに反映されます</p>` +
         cands.map((c, i) => `<button type="button" class="cand" data-i="${i}">
           <span class="tone">${esc(c.tone)}</span>
@@ -391,6 +472,8 @@ async function settingsView() {
     </label>
     <label>ポーズの最短秒数 <input name="minPause" type="number" step="0.5" min="0" max="30" value="${settings.minPause}"></label>
     <label>日本語と英語の間(秒) <input name="gapSec" type="number" step="0.1" min="0" max="10" value="${settings.gapSec}"></label>
+    <label>思い出しの間(秒) <select name="recallSec">${opt(RECALL_SECS, settings.recallSec, s => s + '秒')}</select></label>
+    <p class="muted small">「思い出し」モードでは、日本語のあとこの秒数だけ無音になり、その間に英語を自分で言います。英文は英語が流れるまで「？」で隠れます。</p>
     <label>戻るボタンの秒数(カンマ区切り) <input name="seekSteps" value="${settings.seekSteps.join(',')}"></label>
 
     <h2>音声エンジン <span class="badge">${engineNow === 'google' ? 'Google' : '端末内蔵'}で動作中</span></h2>
@@ -429,6 +512,11 @@ async function settingsView() {
       <input name="geminiKey" type="password" autocomplete="off" value="${esc(settings.geminiKey)}" placeholder="AIza…">
     </label>
     <label>モデル <input name="geminiModel" value="${esc(settings.geminiModel)}"></label>
+    <label>NGワード(1行に「語 = 置き換え」)
+      <textarea name="ngWords" rows="4" placeholder="ABC社 = a partner company
+XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</textarea>
+    </label>
+    <p class="muted small">英文生成・保存の前に、ここの語と、略語・英字の固有名詞・金額や人数などの数字・日付をチェックします。NGワードはこの端末にだけ保存されます。</p>
     <p class="muted small"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> で無料で取得できます(カード登録不要)。</p>
 
     <h2>データ</h2>
@@ -453,6 +541,7 @@ async function settingsView() {
     pauseFactor: Math.max(0, Number(val('pauseFactor')) || 0),
     minPause: Math.max(0, Number(val('minPause')) || 0),
     gapSec: Math.max(0, Number(val('gapSec')) || 0),
+    recallSec: Number(val('recallSec')) || DEFAULTS.recallSec,
     seekSteps: val('seekSteps').split(/[,、\s]+/).map(Number).filter(n => n > 0).sort((a, b) => a - b).slice(0, 6),
     engine: val('engine'),
     googleTtsKey: val('googleTtsKey').trim(),
@@ -465,11 +554,13 @@ async function settingsView() {
     wsVoiceJa: val('wsVoiceJa'),
     geminiKey: val('geminiKey').trim(),
     geminiModel: val('geminiModel').trim() || DEFAULTS.geminiModel,
+    ngWords: anon.parseNgWords(val('ngWords')),
   });
   $('#save-settings').onclick = () => {
     const c = collect();
     if (!c.seekSteps.length) c.seekSteps = [...DEFAULTS.seekSteps];
     saveSettings(c);
+    applyRecallClass();
     renderPlayerControls();
     player.setRate(settings.rate);
     player.refresh();
@@ -505,6 +596,7 @@ async function settingsView() {
       await db.importAll(data, { merge: true });
       if (data.settings) {
         saveSettings(data.settings);
+        applyRecallClass();
         renderPlayerControls();
       }
       toast(`復元しました(フォルダ ${data.folders.length}・文 ${data.sentences.length}${data.settings ? '・設定とキー' : ''})`);
@@ -554,12 +646,13 @@ function renderPlayerControls() {
   $('#p-next').onclick = () => player.next();
   $('#p-close').onclick = () => player.stop();
   $$('.seek', playerEl).forEach(b => { b.onclick = () => player.seekBack(Number(b.dataset.sec)); });
-  $('#p-mode').onchange = e => { saveSettings({ mode: e.target.value }); player.refresh(); };
+  $('#p-mode').onchange = e => { saveSettings({ mode: e.target.value }); applyRecallClass(); player.refresh(); };
   $('#p-repeat').onchange = e => { saveSettings({ repeat: e.target.value }); player.refresh(); };
   $('#p-rate').onchange = e => { saveSettings({ rate: Number(e.target.value) }); player.setRate(settings.rate); };
   $('#p-text').onclick = () => { if (currentFolderId && !location.hash.startsWith('#/folder/')) go(`#/folder/${currentFolderId}`); };
 }
 
+let revealedKey = null;
 function updatePlayer(st) {
   playerEl.hidden = !st.hasPlaylist;
   document.body.classList.toggle('has-player', st.hasPlaylist);
@@ -569,7 +662,13 @@ function updatePlayer(st) {
     en.textContent = st.progress || '準備中…';
     ja.textContent = '';
   } else if (st.item) {
-    en.textContent = st.item.en || '';
+    // 思い出しモード: その文の英語が流れるまで英文を「？」で隠す
+    // (日本語が流れ始めたら再び隠す → リピート時も毎回思い出す)
+    if (st.lang === 'en') revealedKey = st.item.id;
+    else if (st.lang === 'ja') revealedKey = null;
+    const hide = settings.mode === 'recall' && st.item.en && revealedKey !== st.item.id;
+    en.textContent = hide ? '？' : (st.item.en || '');
+    en.classList.toggle('masked', !!hide);
     ja.textContent = st.item.ja || '';
     en.classList.toggle('active', st.lang === 'en');
     ja.classList.toggle('active', st.lang === 'ja');
@@ -592,6 +691,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ================= 起動 =================
+applyRecallClass();
 renderPlayerControls();
 updatePlayer(player.snapshot());
 tts.loadVoices();

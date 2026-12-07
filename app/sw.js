@@ -1,5 +1,5 @@
 // Service Worker: アプリ本体をキャッシュしてオフラインでも起動できるようにする
-const CACHE = 'sayable-v5';
+const CACHE = 'sayable-v6';
 const SHELL = [
   './',
   './index.html',

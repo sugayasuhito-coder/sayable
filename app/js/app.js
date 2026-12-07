@@ -3,6 +3,7 @@ import { settings, set as saveSettings, usageState, DEFAULTS } from './settings.
 import * as tts from './tts.js';
 import { generateCandidates, hasGeminiKey } from './gemini.js';
 import * as imp from './importer.js';
+import * as anon from './anonymize.js';
 import { Player } from './player.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -125,8 +126,10 @@ async function folderView(id) {
     <button data-act="rename">フォルダ名を変更</button>
     ${engine === 'google' ? '<button data-act="pregen">音声をまとめて生成(Wi-Fi推奨)</button>' : ''}
     <button data-act="export">CSV に書き出し</button>
+    <button data-act="anon">匿名化チェック(全文)</button>
     <button data-act="delete" class="danger">フォルダを削除</button>
-  </div>`;
+  </div>
+  <div id="anon-report"></div>`;
 
   if (!sentences.length) {
     html += `<div class="card empty"><p>まだ文がありません。</p>
@@ -170,6 +173,17 @@ async function folderView(id) {
       imp.download(`${folder.name}.csv`, imp.toCSV(sentences), 'text/csv');
     } else if (act === 'pregen') {
       await pregenerate(sentences);
+    } else if (act === 'anon') {
+      const rows = anonReport(sentences);
+      const box = $('#anon-report');
+      box.innerHTML = `<div class="card anon">
+        <p class="anon-title">匿名化チェック: ${rows.length ? `${rows.length} 文に要確認の語があります` : '該当する文はありません ✓'}</p>
+        ${rows.length ? `<ul class="anon-list">${rows.map(r => `<li><a href="#/edit/${r.s.id}">
+          <span class="s-en">${esc(r.s.en || r.s.ja)}</span>
+          <span class="anon-words">${r.hits.map(w => `<span class="anon-word">${esc(w)}</span>`).join('')}</span></a></li>`).join('')}</ul>` : ''}
+        <div class="actions"><button type="button" class="btn" id="anon-close">閉じる</button></div>
+      </div>`;
+      $('#anon-close').onclick = () => { box.innerHTML = ''; };
     }
   };
   $('.sentences').onclick = e => {
@@ -223,6 +237,53 @@ function highlightCurrent(st) {
   });
 }
 
+// ================= 匿名化チェック =================
+/**
+ * fields: [{ label, el }](input / textarea)。引っかかる語があれば box に確認欄を出す。
+ * 戻り値: 'ok'(問題なし) | 'replaced' | 'asis' | 'cancel'
+ */
+function anonConfirm(box, fields, verb) {
+  const checks = fields.map(f => ({ ...f, ...anon.check(f.el.value) })).filter(f => f.hits.length);
+  if (!checks.length) { box.innerHTML = ''; return Promise.resolve('ok'); }
+  box.innerHTML = `<div class="card anon">
+    <p class="anon-title">⚠ 会社や人が特定されそうな語があります</p>
+    <p class="muted small">置き換える語は編集できます。社名などは設定の「NGワード」に登録すると次回から自動で置き換え案が出ます。</p>
+    ${checks.map((c, ci) => `<div class="anon-field"><div class="small muted">${esc(c.label)}</div>
+      ${c.hits.map((h, hi) => `<div class="anon-hit">
+        <span class="anon-word">${esc(h.word)}</span><span class="anon-type">${esc(anon.TYPE_LABELS[h.type] || '')}</span>
+        <span class="anon-arrow">→</span><input data-c="${ci}" data-h="${hi}" value="${esc(h.replace)}" aria-label="置き換え後">
+      </div>`).join('')}</div>`).join('')}
+    <div class="actions wrap">
+      <button type="button" class="btn primary" data-a="replaced">置き換えて${verb}</button>
+      <button type="button" class="btn" data-a="asis">そのまま${verb}</button>
+      <button type="button" class="btn" data-a="cancel">キャンセル</button>
+    </div>
+  </div>`;
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  return new Promise(resolve => {
+    box.onclick = e => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (!a) return;
+      if (a === 'replaced') {
+        $$('input[data-c]', box).forEach(inp => { checks[inp.dataset.c].hits[inp.dataset.h].replace = inp.value; });
+        for (const c of checks) c.el.value = anon.apply(c.el.value, c.hits);
+      }
+      box.onclick = null;
+      box.innerHTML = '';
+      resolve(a);
+    };
+  });
+}
+
+function anonReport(sentences) {
+  const rows = [];
+  for (const s of sentences) {
+    const hits = ['ja', 'en', 'note'].flatMap(k => anon.check(s[k] || '').hits.map(h => h.word));
+    if (hits.length) rows.push({ s, hits: [...new Set(hits)] });
+  }
+  return rows;
+}
+
 // ================= 文の追加・編集 =================
 async function editView(id, params) {
   const isNew = id === 'new';
@@ -240,6 +301,7 @@ async function editView(id, params) {
       <input name="context" placeholder="状況の補足(任意)例: 取引先へのメール">
       <button type="button" id="gen" class="btn accent" ${canGen ? '' : 'disabled'}>✨ 英文を生成</button>
     </div>
+    <div id="anon-gen"></div>
     ${canGen ? '' : '<p class="muted small">英文の自動生成には <a href="#/settings">設定</a> で Gemini API キーの登録が必要です(無料)。</p>'}
     <div id="candidates"></div>
     <label>英語
@@ -248,6 +310,7 @@ async function editView(id, params) {
     <label>メモ(任意)
       <input name="note" value="${esc(s.note || '')}" placeholder="使いどころ・ニュアンスなど">
     </label>
+    <div id="anon-save"></div>
     <div class="actions">
       <button type="submit" class="btn primary">保存</button>
       ${isNew ? '<button type="button" id="save-next" class="btn">保存して続けて追加</button>' : ''}
@@ -264,6 +327,8 @@ async function editView(id, params) {
     note: form.note.value.trim(),
   });
   const save = async () => {
+    const r = await anonConfirm($('#anon-save'), [{ label: '英語', el: form.en }, { label: 'メモ', el: form.note }], '保存');
+    if (r === 'cancel') return null;
     const v = read();
     if (!v.en && !v.ja) { toast('英語か日本語を入力してください'); return null; }
     if (!isNew && (v.en !== s.en || v.ja !== s.ja)) await db.deleteAudioForSentence(s.id);
@@ -291,11 +356,14 @@ async function editView(id, params) {
   genBtn.onclick = async () => {
     const ja = form.ja.value.trim();
     if (!ja) return toast('まず日本語で「言いたかったこと」を入力してください');
+    // Gemini に送る前に匿名化チェック
     genBtn.disabled = true;
+    const r = await anonConfirm($('#anon-gen'), [{ label: '言いたかったこと', el: form.ja }, { label: '状況の補足', el: form.context }], '生成');
+    if (r === 'cancel') { genBtn.disabled = false; return; }
     genBtn.textContent = '生成中…';
     const box = $('#candidates');
     try {
-      const cands = await generateCandidates(ja, form.context.value.trim());
+      const cands = await generateCandidates(form.ja.value.trim(), form.context.value.trim());
       box.innerHTML = `<div class="cands"><p class="muted small">候補をタップすると英語・日本語・メモに反映されます</p>` +
         cands.map((c, i) => `<button type="button" class="cand" data-i="${i}">
           <span class="tone">${esc(c.tone)}</span>
@@ -434,6 +502,11 @@ async function settingsView() {
       <input name="geminiKey" type="password" autocomplete="off" value="${esc(settings.geminiKey)}" placeholder="AIza…">
     </label>
     <label>モデル <input name="geminiModel" value="${esc(settings.geminiModel)}"></label>
+    <label>NGワード(1行に「語 = 置き換え」)
+      <textarea name="ngWords" rows="4" placeholder="ABC社 = a partner company
+XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</textarea>
+    </label>
+    <p class="muted small">英文生成・保存の前に、ここの語と、略語・英字の固有名詞・金額や人数などの数字・日付をチェックします。NGワードはこの端末にだけ保存されます。</p>
     <p class="muted small"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> で無料で取得できます(カード登録不要)。</p>
 
     <h2>データ</h2>
@@ -471,6 +544,7 @@ async function settingsView() {
     wsVoiceJa: val('wsVoiceJa'),
     geminiKey: val('geminiKey').trim(),
     geminiModel: val('geminiModel').trim() || DEFAULTS.geminiModel,
+    ngWords: anon.parseNgWords(val('ngWords')),
   });
   $('#save-settings').onclick = () => {
     const c = collect();

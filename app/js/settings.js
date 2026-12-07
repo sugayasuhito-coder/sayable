@@ -26,6 +26,8 @@ export const DEFAULTS = {
   // 英文生成
   geminiKey: '',
   geminiModel: 'gemini-3.6-flash',
+  // 匿名化チェック: 送信前に置き換える語 [{ word, replace }](端末内だけに保存)
+  ngWords: [],
   // その他
   lastFolderId: null,
 };
@@ -36,7 +38,7 @@ function load() {
     const saved = raw ? JSON.parse(raw) : {};
     // 提供終了したモデル名が保存されていれば現行の初期値に置き換える
     if (saved.geminiModel === 'gemini-2.5-flash') saved.geminiModel = DEFAULTS.geminiModel;
-    return { ...DEFAULTS, ...saved, usage: { ...(saved.usage || {}) } };
+    return { ...DEFAULTS, ...saved, usage: { ...(saved.usage || {}) }, ngWords: Array.isArray(saved.ngWords) ? saved.ngWords : [] };
   } catch {
     return { ...DEFAULTS };
   }

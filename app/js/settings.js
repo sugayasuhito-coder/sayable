@@ -28,6 +28,10 @@ export const DEFAULTS = {
   geminiModel: 'gemini-3.6-flash',
   // 匿名化チェック: 送信前に置き換える語 [{ word, replace }](端末内だけに保存)
   ngWords: [],
+  // Googleドライブ同期
+  driveClientId: '',      // Google Cloud の OAuth クライアント ID(ウェブ アプリケーション)
+  driveEnabled: false,    // 一度接続したら true
+  driveLastSync: null,    // 最後に同期した時刻(ms)
   // その他
   lastFolderId: null,
 };

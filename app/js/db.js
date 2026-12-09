@@ -1,5 +1,6 @@
 // IndexedDB データ層。フォルダ / センテンス / 音声キャッシュ を保存する。
-// すべてのレコードに updatedAt を持たせ、将来のクラウド同期(Firebase)に備える。
+// すべてのレコードに updatedAt を持たせ、Googleドライブ同期(sync.js)で新しい方を残す。
+// 削除は「墓標(tombstone)」として localStorage に記録し、別の端末にも削除を伝える。
 
 const DB_NAME = 'echophrase'; // 旧名のまま(変更すると既存データが見えなくなる)
 const DB_VERSION = 1;
@@ -41,6 +42,25 @@ function run(store, mode, fn) {
   }));
 }
 
+// ---------- 変更通知・削除記録(同期用) ----------
+const TOMB_KEY = 'sayable.tombstones';
+let changeListener = null;
+/** 文やフォルダが変わったときに呼ばれる関数を登録(同期の自動実行に使う) */
+export function setChangeListener(fn) { changeListener = fn; }
+function changed() { try { changeListener && changeListener(); } catch {} }
+
+export function getTombstones() {
+  try { return JSON.parse(localStorage.getItem(TOMB_KEY) || '{}') || {}; } catch { return {}; }
+}
+export function setTombstones(t) {
+  localStorage.setItem(TOMB_KEY, JSON.stringify(t));
+}
+function addTombstone(id) {
+  const t = getTombstones();
+  t[id] = Date.now();
+  setTombstones(t);
+}
+
 export function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
@@ -57,12 +77,13 @@ export function putFolder(folder) {
   folder.updatedAt = Date.now();
   if (!folder.createdAt) folder.createdAt = folder.updatedAt;
   if (folder.order == null) folder.order = folder.createdAt;
-  return run('folders', 'readwrite', s => s.put(folder));
+  return run('folders', 'readwrite', s => s.put(folder)).finally(changed);
 }
 export async function deleteFolder(id) {
   const sentences = await listSentences(id);
   for (const s of sentences) await deleteSentence(s.id);
-  return run('folders', 'readwrite', s => s.delete(id));
+  addTombstone(id);
+  return run('folders', 'readwrite', s => s.delete(id)).finally(changed);
 }
 
 // ---------- sentences ----------
@@ -80,7 +101,7 @@ export function putSentence(sentence) {
   sentence.updatedAt = Date.now();
   if (!sentence.createdAt) sentence.createdAt = sentence.updatedAt;
   if (sentence.order == null) sentence.order = sentence.createdAt;
-  return run('sentences', 'readwrite', s => s.put(sentence));
+  return run('sentences', 'readwrite', s => s.put(sentence)).finally(changed);
 }
 export async function putSentences(sentences) {
   const now = Date.now();
@@ -89,11 +110,12 @@ export async function putSentences(sentences) {
     if (!s.createdAt) s.createdAt = now;
     if (s.order == null) s.order = now + i;
   });
-  return run('sentences', 'readwrite', s => { sentences.forEach(x => s.put(x)); return null; });
+  return run('sentences', 'readwrite', s => { sentences.forEach(x => s.put(x)); return null; }).finally(changed);
 }
 export async function deleteSentence(id) {
   await deleteAudioForSentence(id);
-  return run('sentences', 'readwrite', s => s.delete(id));
+  addTombstone(id);
+  return run('sentences', 'readwrite', s => s.delete(id)).finally(changed);
 }
 export async function countByFolder() {
   const all = await listAllSentences();
@@ -142,4 +164,35 @@ export async function importAll(data, { merge = true } = {}) {
   }
   await run('folders', 'readwrite', s => { (data.folders || []).forEach(f => s.put(f)); return null; });
   await run('sentences', 'readwrite', s => { (data.sentences || []).forEach(x => s.put(x)); return null; });
+  changed();
+}
+
+/**
+ * 同期で受け取った内容をそのまま反映する(updatedAt は変えない・変更通知も出さない)。
+ * changes = { folders: { put: [rec], del: [{ id, upTo }] }, sentences: {...}, audioStale: [id] }
+ * 同期中に手元で編集された(より新しい)レコードは上書き・削除しない。
+ */
+export async function applyRemote(changes) {
+  const db = await open();
+  const tomb = getTombstones();
+  for (const store of ['folders', 'sentences']) {
+    const c = changes[store];
+    if (!c || (!c.put.length && !c.del.length)) continue;
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      const os = tx.objectStore(store);
+      for (const x of c.put) {
+        const g = os.get(x.id);
+        g.onsuccess = () => { const cur = g.result; if ((!cur && !(tomb[x.id] >= (x.updatedAt || 0))) || (cur && (cur.updatedAt || 0) < (x.updatedAt || 0))) os.put(x); };
+      }
+      for (const d of c.del) {
+        const g = os.get(d.id);
+        g.onsuccess = () => { const cur = g.result; if (cur && (cur.updatedAt || 0) <= d.upTo) os.delete(d.id); };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  for (const id of changes.audioStale || []) await deleteAudioForSentence(id);
 }

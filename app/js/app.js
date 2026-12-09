@@ -5,6 +5,7 @@ import { generateCandidates, hasGeminiKey } from './gemini.js';
 import * as imp from './importer.js';
 import * as anon from './anonymize.js';
 import { Player } from './player.js';
+import * as sync from './sync.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
@@ -67,13 +68,64 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 
+// ================= Googleドライブ同期 =================
+function fmtSyncTime(ms) {
+  if (!ms) return '未同期';
+  const d = new Date(ms), now = new Date();
+  const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === now.toDateString() ? `今日 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+function syncBarHtml() {
+  if (!sync.hasClientId()) return '';
+  const st = sync.getStatus();
+  const msg = st.state === 'syncing' ? '同期中…'
+    : st.state === 'error' ? `<span class="danger-text">${esc(st.message)}</span>`
+    : !settings.driveEnabled ? '未接続'
+    : `最終同期: ${fmtSyncTime(settings.driveLastSync)}`;
+  return `<div class="sync-bar card">
+    <span class="sync-msg small">☁ ${msg}</span>
+    <button type="button" id="sync-btn" class="btn" ${st.state === 'syncing' ? 'disabled' : ''}>${settings.driveEnabled ? '同期' : '接続'}</button>
+  </div>`;
+}
+function bindSyncBar() {
+  const b = $('#sync-btn');
+  if (b) b.onclick = () => runSync({ interactive: true });
+}
+/** 同期を実行。ログインが切れていて interactive なら Google のログインへ移動(戻ったら自動で同期) */
+async function runSync({ interactive = false } = {}) {
+  if (!sync.hasClientId()) return;
+  if (!sync.hasValidToken()) {
+    if (interactive) sync.signIn({ chooseAccount: !settings.driveEnabled });
+    return;
+  }
+  try {
+    const r = await sync.syncNow();
+    if (r.changed) {
+      toast(`同期しました(${r.changed} 件を更新)`);
+      // 入力中の画面は書き換えない
+      if (!/^#\/(edit|import|settings)/.test(location.hash)) route();
+    } else if (interactive) toast('同期しました(変更なし)');
+  } catch (e) {
+    if (sync.isNeedAuth(e) && interactive) return sync.signIn();
+    if (interactive || !sync.isNeedAuth(e)) toast(e.message, 5000);
+  }
+}
+sync.onStatus(() => {
+  const bar = $('.sync-bar');
+  if (bar) { bar.outerHTML = syncBarHtml(); bindSyncBar(); }
+});
+db.setChangeListener(() => sync.schedule());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && sync.isEnabled() && sync.hasValidToken()) runSync();
+});
+
 // ================= フォルダ一覧 =================
 async function foldersView() {
   setTitle('Sayable');
   const folders = await db.listFolders();
   const counts = await db.countByFolder();
   const engine = tts.resolveEngine();
-  let html = '';
+  let html = syncBarHtml();
   if (engine === 'webspeech') {
     html += `<div class="card hint">現在は<b>端末内蔵音声</b>で動作中です。ネイティブ音声・バックグラウンド再生にするには
       <a href="#/settings">設定</a>で Google Cloud TTS のキーを登録してください。</div>`;
@@ -93,6 +145,7 @@ async function foldersView() {
   html += '</ul>';
   html += `<div class="actions"><button id="add-folder" class="btn primary">＋ フォルダを追加</button></div>`;
   view.innerHTML = html;
+  bindSyncBar();
   $('#add-folder').onclick = async () => {
     const name = prompt('フォルダ名', '');
     if (!name || !name.trim()) return;
@@ -519,6 +572,19 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
     <p class="muted small">英文生成・保存の前に、ここの語と、略語・英字の固有名詞・金額や人数などの数字・日付をチェックします。NGワードはこの端末にだけ保存されます。</p>
     <p class="muted small"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> で無料で取得できます(カード登録不要)。</p>
 
+    <h2>Googleドライブ同期 <span class="badge">${!sync.hasClientId() ? '未設定' : settings.driveEnabled ? '接続中' : '未接続'}</span></h2>
+    <p class="muted small">フォルダと文を、自分の Googleドライブの「アプリ専用の保存場所」に置いて、PC と iPhone で同じ内容にします。
+      API キー・NGワード・再生設定は同期しません(端末ごと)。</p>
+    <label>OAuth クライアント ID
+      <input name="driveClientId" autocomplete="off" value="${esc(settings.driveClientId)}" placeholder="xxxx.apps.googleusercontent.com">
+    </label>
+    <p class="muted small">Google Cloud に登録する「承認済みのリダイレクト URI」: <code>${esc(sync.redirectUri())}</code></p>
+    <p class="small">最終同期: ${fmtSyncTime(settings.driveLastSync)}</p>
+    <div class="actions wrap">
+      <button type="button" id="drive-connect" class="btn">${settings.driveEnabled ? '今すぐ同期' : '接続して同期'}</button>
+      ${settings.driveEnabled ? '<button type="button" id="drive-disconnect" class="btn danger">接続を解除</button>' : ''}
+    </div>
+
     <h2>データ</h2>
     <p class="small">音声キャッシュ: ${stats.count} ファイル / ${fmtBytes(stats.bytes)}</p>
     <div class="actions wrap">
@@ -527,7 +593,7 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
       <button type="button" id="export-all" class="btn">全文を CSV 書き出し</button>
       <button type="button" id="clear-audio" class="btn">音声キャッシュを削除</button>
     </div>
-    <p class="muted small">バックアップ JSON を別の端末で復元すれば、データを移せます(クラウド同期は次の段階で追加予定)。</p>
+    <p class="muted small">バックアップ JSON を別の端末で復元しても、データを移せます。</p>
 
     <div class="actions"><button type="button" id="save-settings" class="btn primary">保存</button></div>
   </div>`;
@@ -555,6 +621,7 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
     geminiKey: val('geminiKey').trim(),
     geminiModel: val('geminiModel').trim() || DEFAULTS.geminiModel,
     ngWords: anon.parseNgWords(val('ngWords')),
+    driveClientId: val('driveClientId').trim(),
   });
   $('#save-settings').onclick = () => {
     const c = collect();
@@ -566,6 +633,20 @@ XYZ = our internal platform">${esc(anon.formatNgWords(settings.ngWords))}</texta
     player.refresh();
     toast('保存しました');
     history.back();
+  };
+  $('#drive-connect').onclick = () => {
+    const id = val('driveClientId').trim();
+    if (!/\.apps\.googleusercontent\.com$/.test(id)) return toast('OAuth クライアント ID を入力してください(…apps.googleusercontent.com)', 5000);
+    saveSettings({ driveClientId: id });
+    if (sync.hasValidToken()) return runSync({ interactive: true }).then(() => route());
+    sync.signIn({ returnHash: '#/settings', chooseAccount: !settings.driveEnabled });
+  };
+  const dis = $('#drive-disconnect');
+  if (dis) dis.onclick = async () => {
+    if (!confirm('この端末の同期を解除しますか?(ドライブと、この端末のデータはどちらも消えません)')) return;
+    await sync.disconnect();
+    toast('同期を解除しました');
+    route();
   };
   $('#test-google').onclick = async () => {
     saveSettings({ googleTtsKey: val('googleTtsKey').trim(), voiceEn: val('voiceEn') });
@@ -691,6 +772,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ================= 起動 =================
+const login = sync.handleRedirect(); // Google のログインから戻ってきた場合はここで受け取る
 applyRecallClass();
 renderPlayerControls();
 updatePlayer(player.snapshot());
@@ -703,3 +785,6 @@ if (!location.hash && settings.lastFolderId) {
 } else {
   route();
 }
+if (login && !login.ok) toast(login.error, 6000);
+else if (login?.ok) runSync({ interactive: true });
+else if (sync.isEnabled() && sync.hasValidToken()) runSync();

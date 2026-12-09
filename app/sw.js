@@ -1,5 +1,5 @@
 // Service Worker: アプリ本体をキャッシュしてオフラインでも起動できるようにする
-const CACHE = 'sayable-v6';
+const CACHE = 'sayable-v7';
 const SHELL = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const SHELL = [
   './js/player.js',
   './js/importer.js',
   './js/anonymize.js',
+  './js/sync.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];

@@ -197,3 +197,6 @@ body.recall-mode li.sentence .s-text { cursor: pointer; }
 .anon-list li { border-top: 1px solid var(--border); }
 .anon-list a { display: block; padding: 8px 0; color: var(--text); }
 .anon-list .s-en { display: block; }
+.sync-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; }
+.sync-bar .btn { padding: 6px 14px; }
+.settings code { font-size: 12px; word-break: break-all; }
